@@ -24,6 +24,7 @@ import { cardExp, cardProblem } from "./pwcard.ts";
 import { computerLabel } from "./device.ts";
 import { needsSwitch } from "./bindswitch.ts";
 import { BIND_SWITCH_CLOSED, openBindSwitch } from "./BindSwitch.tsx";
+import { useAfterUndo } from "./useAfterUndo.ts";
 import { t, uiLocale, useT, useTN } from "./i18n.ts";
 import { quote, undoable } from "./undo.ts";
 
@@ -526,6 +527,8 @@ export function VaultPage({ vault, all, flash, reload, onBack, phone }: { vault:
     return () => window.removeEventListener("keydown", k);
   }, []);
   const after = () => (load(), reload());
+  // Z of an item put in the archive or restored (also from another page): the list and the vault's counts read again.
+  useAfterUndo("passwords", after);
   const level = (l: PwLevel) =>
     api
       .passwordLevel(vault.slug, l)

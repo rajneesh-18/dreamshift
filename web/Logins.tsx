@@ -26,6 +26,7 @@ import { Input } from "./components/ui/input.tsx";
 import { t, uiLocale, useT } from './i18n.ts';
 import { SecretLink, openPasswords, openSecret } from './secretlink.tsx';
 import { CopySignInLink } from './CopySignInLink.tsx';
+import { useAfterUndo } from './useAfterUndo.ts';
 
 const STATE_TEXT: Record<LoginConnector['state'], string> = { ok: 'OK', error: 'Sign-in broken', expired: 'Sign-in expired', 'needs-login': 'Not signed in' };
 const label = (s: Pick<LoginSecret, 'service' | 'name'>) => (s.service === 'taskdesk' ? s.name : `${s.service} / ${s.name}`);
@@ -258,6 +259,8 @@ export function Logins({
     api.logins().then(setData).catch((e) => setError((e as Error).message));
   }, []);
   useEffect(load, [load]);
+  // Z of a rename (the undo table's step): the rows and the catalog's "connected" read again.
+  useAfterUndo('connectors', () => (load(), setCatalogV((v) => v + 1)));
   const openedLevel = useRef(false);
   useEffect(() => {
     if (!openLevel || !data || openedLevel.current) return;
