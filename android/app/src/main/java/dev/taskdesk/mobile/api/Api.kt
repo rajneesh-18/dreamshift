@@ -6,7 +6,9 @@ import dev.taskdesk.mobile.MeshNode
 import dev.taskdesk.mobile.Pairing
 import dev.taskdesk.mobile.tr
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -140,10 +142,10 @@ class Api(private val pairing: Pairing) {
      * which the server honours also without saying so. `ifNoneMatch`: the ETag of the copy the app has; a 304 then
      * answers "" and `seen` gets "304". `seen`: the answer's ETag goes in as "etag".
      */
-    private suspend fun sendRaw(path: String, method: String, body: okhttp3.RequestBody?, slow: Boolean = false, client: OkHttpClient? = null, ifNoneMatch: String? = null, seen: MutableMap<String, String>? = null, key: String? = null, keyedAlways: Boolean = false, keyBody: String? = null): String = withContext(Dispatchers.IO) {
+    private suspend fun sendRaw(path: String, method: String, body: okhttp3.RequestBody?, slow: Boolean = false, client: OkHttpClient? = null, ifNoneMatch: String? = null, seen: MutableMap<String, String>? = null, key: String? = null, keyedAlways: Boolean = false, keyBody: String? = null): String = away(Dispatchers.IO) {
         if (pairing.isDemo) {
             val text = body?.takeIf { it.contentType()?.subtype == "json" }?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }
-            return@withContext dev.taskdesk.mobile.Demo.handle(path, method, text)
+            return@away dev.taskdesk.mobile.Demo.handle(path, method, text)
         }
         val http = client ?: if (slow) slowClient else Api.client
         val mesh = pairing.mesh
@@ -183,7 +185,7 @@ class Api(private val pairing: Pairing) {
                         if (res.header(IDEMPOTENT_HEADER) == "1") SendKeys.serverDedups = true
                         dev.taskdesk.mobile.RestartNotice.noteHeader(res.header(dev.taskdesk.mobile.RestartNotice.HEADER))
                         if (sendKey != null) SendKeys.answered(method, path, keyBody)
-                        return@withContext res.use { r -> answer(r, where, ifNoneMatch, seen) }
+                        return@away res.use { r -> answer(r, where, ifNoneMatch, seen) }
                     }
                 } catch (e: MeshNode.StartException) {
                     ErrorLog.add("$where: the Dreamshift network did not start (${e.message})")
@@ -228,7 +230,7 @@ class Api(private val pairing: Pairing) {
      * it stays open as long as the app is in front and must not keep the node in the background. `idleMs`: the
      * longest quiet before the connection counts as dead (the read timeout).
      */
-    suspend fun streamCall(path: String, idleMs: Long): okhttp3.Call = withContext(Dispatchers.IO) {
+    suspend fun streamCall(path: String, idleMs: Long): okhttp3.Call = away(Dispatchers.IO) {
         require(path.startsWith("/api/stream"))
         val node = pairing.mesh?.let { MeshNode.ensure(it, null, within = 20_000L) }
         val base = node?.let { "http://" + it.listen } ?: pairing.baseUrl
@@ -267,7 +269,7 @@ class Api(private val pairing: Pairing) {
         val delta = etag != null && since != null
         val text = sendRaw(LIST_PATH + (if (delta) "&delta=1" else ""), "GET", null, ifNoneMatch = etag, seen = seen)
         if (seen["status"] == "304") return null to (seen["etag"] ?: etag)
-        return withContext(Dispatchers.Default) {
+        return away(Dispatchers.Default) {
             if (delta && since != null && text.startsWith("{\"changed\"")) dev.taskdesk.mobile.TaskListMerge.applying(json.decodeFromString(ListDelta.serializer(), text), since)
             else json.decodeFromString(ListSerializer(TaskItem.serializer()), text)
         } to seen["etag"]
@@ -329,7 +331,7 @@ class Api(private val pairing: Pairing) {
         val seen = mutableMapOf<String, String>()
         val text = sendRaw(ChatPage.path(id, folded, limit, before), "GET", null, ifNoneMatch = etag, seen = seen)
         if (seen["status"] == "304") return ChatPageResult(null, seen["etag"] ?: etag, 0, null)
-        val page = withContext(Dispatchers.Default) { ChatPerf.decode { ChatPage.decode(text) } }
+        val page = away(Dispatchers.Default) { ChatPerf.decode { ChatPage.decode(text) } }
         return ChatPageResult(page.events, seen["etag"], page.older, page.from)
     }
     /** A read of the chat: its events (null for a 304), the ETag of what the server has, how many events are before
@@ -338,7 +340,7 @@ class Api(private val pairing: Pairing) {
     /** The hidden events of one server-folded finished turn (loaded on demand when the user expands the fold). */
     suspend fun foldEvents(id: String, fold: String): List<ChatEvent> {
         val text = send("/api/tasks/$id/events?fold=" + enc(fold) + "&" + ItemFields.SHAPE)
-        return withContext(Dispatchers.Default) { ChatPerf.decode { json.decodeFromString(ListSerializer(ChatEvent.serializer()), text).map(ItemFields::fill) } }
+        return away(Dispatchers.Default) { ChatPerf.decode { json.decodeFromString(ListSerializer(ChatEvent.serializer()), text).map(ItemFields::fill) } }
     }
     /** One tool step's raw JSON input for "Copy the input as JSON" (mobile.ts slimEvents omits large inputs). */
     suspend fun toolInput(taskId: String, eventId: String): String {
@@ -620,7 +622,7 @@ class Api(private val pairing: Pairing) {
             sendRaw("/api/sounds?name=" + java.net.URLEncoder.encode(name, "UTF-8"), "POST", bytes.toRequestBody(OCTET), slow = true),
         ).copy(mine = true, removable = true)
 
-    suspend fun soundBytes(id: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun soundBytes(id: String): ByteArray = away(Dispatchers.IO) {
         val req = Request.Builder().url(base() + "/api/sounds/${enc(id)}").authorized().build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw ApiException(r.code, tr("Error {code}", "code" to r.code))
@@ -777,3 +779,9 @@ internal fun encode(v: Any?): JsonElement = when (v) {
 
 @kotlinx.serialization.Serializable internal data class ChatStepsAnswer(val effective: String = "fold")
 @kotlinx.serialization.Serializable internal data class FavoritesPage(val favorites: List<dev.taskdesk.mobile.ModelRows.Pick> = emptyList())
+
+/** Every call off the main thread (a read or write to Dreamshift, a decode of its answer) goes through here, counted in
+ *  `ChatPerf.calls` while it is on its way; the count goes down only once the caller runs again (on the main thread for
+ *  the store), so the unit tests can wait for none before they count recompositions (ChatFlowsTest). */
+private suspend fun <T> away(context: CoroutineContext, block: suspend CoroutineScope.() -> T): T =
+    ChatPerf.call { withContext(context, block) }
